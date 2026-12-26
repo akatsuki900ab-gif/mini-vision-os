@@ -1,0 +1,1597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Mini Vision OS</title>
+  <meta name="claude:search" content="A prototype home screen for a DIY spatial computing system. Eight glass app icons float on a curved arc against a dark blue and purple 3D background. Tapping one opens a draggable glass window, up to four at once. It adapts to portrait and landscape phones.">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070818">
+  <style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+  background: #070818;
+  color: #eef0ff;
+  font-family: system-ui, -apple-system, Roboto, sans-serif;
+}
+
+/* The 3D canvas fills the whole screen */
+#scene {
+  position: fixed;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.top-bar, .bottom-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  pointer-events: none;
+}
+.top-bar    { top: calc(12px + env(safe-area-inset-top, 0px)); justify-content: space-between; padding: 0 14px; }
+.bottom-bar { bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+
+/* Glass-style labels and buttons */
+.pill {
+  pointer-events: auto;
+  padding: 8px 16px;
+  border: 1px solid rgba(190, 200, 255, 0.25);
+  border-radius: 999px;
+  background: rgba(60, 66, 130, 0.35);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: inherit;
+  font: 600 13px/1.2 system-ui, sans-serif;
+  letter-spacing: 0.03em;
+}
+.pill[hidden] { display: none; }
+button.pill:active { background: rgba(130, 110, 255, 0.5); }
+
+.message {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(85vw, 360px);
+  text-align: center;
+  line-height: 1.5;
+}
+.message[hidden] { display: none; }
+
+/* "Maximum 4 windows" notification */
+.toast {
+  position: fixed;
+  left: 50%;
+  top: calc(58px + env(safe-area-inset-top, 0px));
+  width: max-content;
+  max-width: 90vw;
+  padding: 14px 22px;
+  border: 1px solid rgba(200, 170, 255, 0.6);
+  border-radius: 22px;
+  background: rgba(45, 34, 100, 0.85);
+  box-shadow: 0 0 28px rgba(150, 110, 255, 0.55);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  font-weight: 600;
+  font-size: 15px;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -12px) scale(0.96);
+  transition: opacity 0.25s, transform 0.25s;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+
+@media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
+
+/* Sideways phones: put the bottom buttons at the top, out of the dock's way */
+@media (max-height: 500px) {
+  .bottom-bar { top: calc(8px + env(safe-area-inset-top, 0px)); bottom: auto; }
+}
+
+/* ---------- Hand tracking ---------- */
+.primary { background: rgba(125, 100, 255, 0.6); }
+button.pill:disabled { opacity: 0.4; }
+
+.camera-panel {
+  position: fixed;
+  top: calc(52px + env(safe-area-inset-top, 0px));
+  left: 10px;
+  width: 156px;
+  padding: 6px;
+  border: 1px solid rgba(190, 200, 255, 0.3);
+  border-radius: 16px;
+  background: rgba(30, 30, 75, 0.85);
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
+}
+.camera-panel[hidden] { display: none; }
+.camera-panel .pill { padding: 6px 10px; font-size: 12px; }
+.camera-panel.off .preview, .camera-panel.off #flip { display: none; }
+.preview { position: relative; max-height: 190px; overflow: hidden; border-radius: 10px; }
+.preview video, .preview canvas { display: block; width: 100%; }
+.preview canvas { position: absolute; inset: 0; height: 100%; }
+.mirror .preview { transform: scaleX(-1); }
+#trackStatus { padding: 5px 2px; }
+
+/* The fingertip pointer: its centre sits on the exact position */
+.cursor {
+  position: fixed;
+  left: -18px;
+  top: -18px;
+  width: 36px;
+  height: 36px;
+  border: 3px solid #7dfcff;
+  border-radius: 50%;
+  box-shadow: 0 0 16px #7dfcff;
+  pointer-events: none;
+  z-index: 5;
+}
+.cursor[hidden] { display: none; }
+.cursor::after { content: ""; position: absolute; inset: 12px; border-radius: 50%; background: #fff; }
+.cursor.pinching { border-color: #ff8bd6; box-shadow: 0 0 20px #ff8bd6; background: rgba(255, 139, 214, 0.4); }
+
+.permission {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(5, 6, 20, 0.7);
+}
+.permission[hidden] { display: none; }
+.permission .card {
+  max-width: 380px;
+  max-height: 100%;
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid rgba(190, 200, 255, 0.4);
+  border-radius: 24px;
+  background: #1d1b4a;
+  text-align: center;
+  line-height: 1.45;
+}
+.permission p { margin: 10px 0; font-size: 15px; }
+
+/* Smaller camera preview on small screens */
+@media (max-width: 600px), (max-height: 500px) {
+  .camera-panel { width: 104px; padding: 4px; font-size: 11px; }
+  .camera-panel .pill { padding: 4px 6px; font-size: 11px; }
+  .preview { max-height: 100px; }
+}
+</style>
+</head>
+<body>
+  <canvas id="scene" aria-label="Home screen with Gallery, YouTube, Instagram, Music, Settings, Games, Camera and Chrome"></canvas>
+
+  <header class="top-bar">
+    <span class="pill">Mini Vision OS</span>
+    <span class="pill" id="clock">--:--</span>
+  </header>
+
+  <footer class="bottom-bar">
+    <button class="pill primary" id="track" type="button" disabled>Start Tracking</button>
+    <button class="pill" id="fullscreen" type="button">Full screen</button>
+    <span class="pill" id="fps" hidden></span>
+  </footer>
+
+  <!-- Camera preview and status -->
+  <aside class="camera-panel off" id="cameraPanel" hidden>
+    <div class="preview">
+      <video id="video" playsinline muted></video>
+      <canvas id="overlay"></canvas>
+    </div>
+    <p id="trackStatus" role="status"></p>
+    <button class="pill" id="flip" type="button">Switch camera</button>
+  </aside>
+  <div class="cursor" id="cursor" hidden></div>
+
+  <!-- Explains the camera request before Chrome asks -->
+  <div class="permission" id="permission" role="dialog" aria-labelledby="permissionTitle" hidden>
+    <div class="card">
+      <h2 id="permissionTitle">Use your camera?</h2>
+      <p>Mini Vision OS needs the camera to see your hand. The video is processed on your tablet; this app does not save or upload it.</p>
+      <p>Chrome will ask next. Choose <b>Allow</b>.</p>
+      <button class="pill primary" id="allow" type="button">Continue</button>
+      <button class="pill" id="deny" type="button">Not now</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="alert"></div>
+
+  <div class="message" id="message" role="status">Loading…</div>
+
+  <noscript>Please turn on JavaScript.</noscript>
+  <!-- Shows the real problem on screen instead of staying on "Loading..." -->
+  <script>
+    window.addEventListener('error', function (event) {
+      var box = document.getElementById('message');
+      var file = event.target && (event.target.src || event.target.href);
+      box.hidden = false;
+      box.textContent = file ? 'Could not load: ' + file.split('/').slice(-2).join('/')
+                             : 'Error: ' + event.message;
+    }, true);
+  </script>
+
+  <!-- Ordinary scripts (not modules), so they also run from a file on your device.
+       The order matters. -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script>
+// All the settings you might want to change live in this file.
+
+// The eight apps. "colors" are the two ends of each icon's gradient.
+const APPS = [
+  { id: 'gallery',   name: 'Gallery',   colors: ['#5ee7ff', '#4668ff'] },
+  { id: 'youtube',   name: 'YouTube',   colors: ['#ff7a9c', '#a53fe0'] },
+  { id: 'instagram', name: 'Instagram', colors: ['#e28bff', '#6a4dff'] },
+  { id: 'music',     name: 'Music',     colors: ['#ff8bd6', '#7b46f0'] },
+  { id: 'settings',  name: 'Settings',  colors: ['#aab4e8', '#545f9e'] },
+  { id: 'games',     name: 'Games',     colors: ['#8f7bff', '#3b2fd1'] },
+  { id: 'camera',    name: 'Camera',    colors: ['#6fd3ff', '#3a47b8'] },
+  { id: 'chrome',    name: 'Chrome',    colors: ['#59f0d0', '#2a6fe0'] },
+];
+
+const LAYOUT = {
+  cardWidth: 1.5,
+  cardHeight: 1.75,
+  gap: 0.22,
+  radius: 5.5,        // smaller number = icons curve around you more
+};
+
+const PERFORMANCE = {
+  maxPixelRatio: 1.5, // lower this to 1 if your phone is slow
+  stars: 260,
+};
+
+const WINDOWS = {
+  max: 4,             // how many windows can be open at once
+  openSeconds: 0.35,
+  closeSeconds: 0.22,
+  limitMessage: 'Maximum 4 windows open. Close one window first.',
+};
+
+// Websites that can be opened from inside a window (only when you tap)
+const LINKS = {
+  youtube:   [{ label: 'Open YouTube', url: 'https://www.youtube.com/' }],
+  instagram: [{ label: 'Open Instagram', url: 'https://www.instagram.com/' }],
+  chrome:    [{ label: 'Google', url: 'https://www.google.com/' },
+              { label: 'Wikipedia', url: 'https://www.wikipedia.org/' }],
+};
+
+// Hand tracking (MediaPipe). Downloaded only after you press Start Tracking.
+const MEDIAPIPE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35';
+const HAND = {
+  library: `${MEDIAPIPE}/vision_bundle.mjs`,
+  wasm: `${MEDIAPIPE}/wasm`,
+  model: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+  pinchOn: 0.3,       // fingers closer than this = pinch (bigger = easier)
+  pinchOff: 0.45,     // fingers further than this = released
+  cooldownMs: 350,    // pause between two pinches
+  tapDistance: 36,    // a pinch may wobble this many pixels and still count as a tap
+  zone: { left: 0.15, width: 0.7, top: 0.12, height: 0.58 }, // part of the picture used
+};
+</script>
+  <script>
+// Draws the icon pictures with the 2D canvas, so no image files are needed.
+// These are original, simple symbols, not the official company logos.
+
+const PANEL_SIZE = { width: 384, height: 448 };
+const TILE_SIZE = 256;
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function circle(ctx, x, y, r) {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+}
+
+// The glass card behind each icon, with the app name at the bottom
+function drawPanel(name) {
+  const canvas = document.createElement('canvas');
+  canvas.width = PANEL_SIZE.width;
+  canvas.height = PANEL_SIZE.height;
+  const ctx = canvas.getContext('2d');
+
+  roundRect(ctx, 4, 4, 376, 440, 68);
+  const fill = ctx.createLinearGradient(0, 0, 384, 448);
+  fill.addColorStop(0, 'rgba(180, 195, 255, 0.24)');
+  fill.addColorStop(0.5, 'rgba(90, 95, 180, 0.14)');
+  fill.addColorStop(1, 'rgba(150, 90, 230, 0.22)');
+  ctx.fillStyle = fill;
+  ctx.fill();
+
+  const edge = ctx.createLinearGradient(0, 0, 384, 448);
+  edge.addColorStop(0, 'rgba(255, 255, 255, 0.75)');
+  edge.addColorStop(0.45, 'rgba(255, 255, 255, 0.12)');
+  edge.addColorStop(1, 'rgba(180, 140, 255, 0.55)');
+  ctx.strokeStyle = edge;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  ctx.fillStyle = '#f3f4ff';
+  ctx.font = '600 46px system-ui, Roboto, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(name, 192, 378);
+  return canvas;
+}
+
+// One small drawing function per app. The tile is 256 x 256.
+const GLYPHS = {
+  gallery(ctx) {
+    roundRect(ctx, 58, 68, 140, 120, 20);
+    ctx.stroke();
+    circle(ctx, 160, 104, 13);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(68, 176);
+    ctx.lineTo(108, 120);
+    ctx.lineTo(136, 154);
+    ctx.lineTo(154, 136);
+    ctx.lineTo(188, 176);
+    ctx.stroke();
+  },
+  youtube(ctx) { // a film clapperboard
+    roundRect(ctx, 60, 108, 136, 86, 14);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(62, 90);
+    ctx.lineTo(190, 58);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(112, 130);
+    ctx.lineTo(154, 152);
+    ctx.lineTo(112, 174);
+    ctx.closePath();
+    ctx.fill();
+  },
+  instagram(ctx) { // a heart
+    ctx.beginPath();
+    ctx.moveTo(128, 190);
+    ctx.bezierCurveTo(30, 126, 70, 50, 128, 98);
+    ctx.bezierCurveTo(186, 50, 226, 126, 128, 190);
+    ctx.stroke();
+  },
+  music(ctx) {
+    circle(ctx, 90, 176, 22);
+    ctx.fill();
+    circle(ctx, 170, 160, 22);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(106, 176);
+    ctx.lineTo(106, 84);
+    ctx.lineTo(186, 68);
+    ctx.lineTo(186, 160);
+    ctx.stroke();
+  },
+  settings(ctx) { // a gear
+    circle(ctx, 128, 128, 50);
+    ctx.stroke();
+    circle(ctx, 128, 128, 18);
+    ctx.stroke();
+    ctx.lineWidth = 22; // thick teeth
+    ctx.lineCap = 'butt';
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      ctx.beginPath();
+      ctx.moveTo(128 + Math.cos(a) * 54, 128 + Math.sin(a) * 54);
+      ctx.lineTo(128 + Math.cos(a) * 72, 128 + Math.sin(a) * 72);
+      ctx.stroke();
+    }
+  },
+  games(ctx) { // a game controller
+    roundRect(ctx, 50, 88, 156, 84, 42);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(78, 130);
+    ctx.lineTo(114, 130);
+    ctx.moveTo(96, 112);
+    ctx.lineTo(96, 148);
+    ctx.stroke();
+    circle(ctx, 156, 142, 9);
+    ctx.fill();
+    circle(ctx, 176, 118, 9);
+    ctx.fill();
+  },
+  camera(ctx) {
+    roundRect(ctx, 54, 90, 148, 100, 22);
+    ctx.stroke();
+    circle(ctx, 128, 140, 28);
+    ctx.stroke();
+    roundRect(ctx, 98, 64, 60, 26, 10);
+    ctx.fill();
+  },
+  chrome(ctx) { // a globe (web browser)
+    circle(ctx, 128, 128, 68);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(128, 128, 30, 68, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(60, 128);
+    ctx.lineTo(196, 128);
+    ctx.stroke();
+  },
+};
+
+// The rounded, colored app icon that floats in front of the glass card
+function drawTile(app) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = TILE_SIZE;
+  const ctx = canvas.getContext('2d');
+
+  roundRect(ctx, 8, 8, 240, 240, 68);
+  const fill = ctx.createLinearGradient(0, 0, 256, 256);
+  fill.addColorStop(0, app.colors[0]);
+  fill.addColorStop(1, app.colors[1]);
+  ctx.fillStyle = fill;
+  ctx.fill();
+
+  const shine = ctx.createLinearGradient(0, 8, 0, 140);
+  shine.addColorStop(0, 'rgba(255, 255, 255, 0.35)');
+  shine.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = shine;
+  ctx.fill();
+
+  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = 12;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  GLYPHS[app.id](ctx);
+  return canvas;
+}
+
+// ---------- App windows ----------
+const WINDOW_SIZE = { width: 640, height: 480 };
+const WINDOW_GLOW_PAD = 40;
+
+function text(ctx, value, x, y, size = 34, color = '#f3f4ff') {
+  ctx.fillStyle = color;
+  ctx.font = `600 ${size}px system-ui, Roboto, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(value, x, y);
+}
+
+function box(ctx, x, y, w, h, fill, r = 28) {
+  roundRect(ctx, x, y, w, h, r);
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+
+function gradient(ctx, x, y, w, h, colors) {
+  const g = ctx.createLinearGradient(x, y, x + w, y + h);
+  g.addColorStop(0, colors[0]);
+  g.addColorStop(1, colors[1]);
+  return g;
+}
+
+// Draws a button and remembers where it is, so taps can find it
+function button(ctx, buttons, id, label, x, y, w, h, extra = {}) {
+  box(ctx, x, y, w, h, 'rgba(140, 125, 255, 0.45)', h / 2);
+  text(ctx, label, x + w / 2, y + h / 2, 34);
+  buttons.push({ id, x, y, w, h, ...extra });
+}
+
+// The demo screen for each app
+const SCREENS = {
+  gallery(ctx, app, state, buttons) {
+    const colors = [['#5ee7ff', '#4668ff'], ['#ff8bd6', '#7b46f0'], ['#59f0d0', '#2a6fe0'],
+                    ['#e28bff', '#6a4dff'], ['#ffb27a', '#d9468f'], ['#8f7bff', '#3b2fd1']];
+    if (state.photo !== undefined) {
+      box(ctx, 40, 125, 560, 240, gradient(ctx, 40, 125, 560, 240, colors[state.photo]));
+      button(ctx, buttons, 'back', 'Back', 220, 385, 200, 70);
+      return;
+    }
+    colors.forEach((pair, i) => {
+      const x = 40 + (i % 3) * 190;
+      const y = 125 + Math.floor(i / 3) * 170;
+      box(ctx, x, y, 180, 155, gradient(ctx, x, y, 180, 155, pair));
+      buttons.push({ id: 'photo', value: i, x, y, w: 180, h: 155 });
+    });
+  },
+  youtube(ctx, app, state, buttons, links) {
+    box(ctx, 80, 125, 480, 215, 'rgba(0, 0, 0, 0.45)');
+    text(ctx, '▶', 320, 232, 90);
+    button(ctx, buttons, 'link', links[0].label, 130, 370, 380, 80, { url: links[0].url });
+  },
+  instagram(ctx, app, state, buttons, links) {
+    box(ctx, 190, 120, 260, 200, gradient(ctx, 190, 120, 260, 200, app.colors));
+    button(ctx, buttons, 'like', state.liked ? '♥ Liked' : '♡ Like', 60, 345, 240, 70);
+    button(ctx, buttons, 'link', links[0].label, 320, 345, 270, 70, { url: links[0].url });
+    text(ctx, 'Demo post', 320, 448, 26, '#b9bfee');
+  },
+  music(ctx, app, state, buttons) {
+    text(ctx, 'Demo track', 320, 170, 44);
+    text(ctx, 'Preview only, no sound yet', 320, 222, 28, '#b9bfee');
+    [40, 75, 55, 95, 65, 110, 80, 50, 90, 60, 35].forEach((h, i) => {
+      box(ctx, 140 + i * 33, 345 - h, 22, h, state.playing ? app.colors[0] : '#5a5f94', 11);
+    });
+    button(ctx, buttons, 'play', state.playing ? 'Pause' : 'Play', 200, 370, 240, 80);
+  },
+  settings(ctx, app, state, buttons) {
+    button(ctx, buttons, 'glow', `Window glow: ${state.glow ? 'On' : 'Off'}`, 100, 160, 440, 90);
+    button(ctx, buttons, 'closeAll', 'Close all windows', 100, 290, 440, 90);
+  },
+  games(ctx, app, state, buttons) {
+    text(ctx, `Score: ${state.score || 0}`, 320, 140, 44);
+    const spots = [[320, 300], [160, 230], [470, 370], [180, 380], [460, 230]];
+    const [x, y] = spots[(state.score || 0) % spots.length];
+    circle(ctx, x, y, 65);
+    ctx.fillStyle = gradient(ctx, x - 65, y - 65, 130, 130, app.colors);
+    ctx.fill();
+    text(ctx, 'Tap!', x, y);
+    buttons.push({ id: 'score', x: x - 70, y: y - 70, w: 140, h: 140 });
+  },
+  camera(ctx) {
+    box(ctx, 60, 130, 520, 300, 'rgba(0, 0, 0, 0.5)');
+    text(ctx, 'Camera is off', 320, 255, 44);
+    text(ctx, 'Demo screen only', 320, 315, 28, '#b9bfee');
+  },
+  chrome(ctx, app, state, buttons, links) {
+    box(ctx, 60, 135, 520, 80, 'rgba(0, 0, 0, 0.4)', 40);
+    text(ctx, 'Quick links', 320, 175, 32, '#b9bfee');
+    links.forEach((link, i) => {
+      button(ctx, buttons, 'link', link.label, 140, 250 + i * 105, 360, 80, { url: link.url });
+    });
+  },
+};
+
+// Draws (or redraws) a window onto its canvas and returns the tappable areas
+function drawWindow(canvas, app, state, links) {
+  const ctx = canvas.getContext('2d');
+  const buttons = [];
+  ctx.clearRect(0, 0, 640, 480);
+
+  roundRect(ctx, 3, 3, 634, 474, 46);
+  ctx.fillStyle = gradient(ctx, 0, 0, 640, 480, ['rgba(56, 62, 122, 0.93)', 'rgba(24, 20, 58, 0.93)']);
+  ctx.fill();
+  ctx.fillStyle = gradient(ctx, 0, 0, 260, 260, ['rgba(255,255,255,0.14)', 'rgba(255,255,255,0)']);
+  ctx.fill();
+  ctx.strokeStyle = gradient(ctx, 0, 0, 640, 480, ['rgba(220,230,255,0.9)', 'rgba(175,120,255,0.8)']);
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  // title bar
+  text(ctx, app.name, 320, 58, 42);
+  box(ctx, 270, 92, 100, 8, 'rgba(255,255,255,0.35)', 4); // drag handle
+  circle(ctx, 576, 58, 34);
+  ctx.fillStyle = 'rgba(255, 110, 150, 0.55)';
+  ctx.fill();
+  text(ctx, '✕', 576, 60, 36);
+  buttons.push({ id: 'close', x: 512, y: 0, w: 128, h: 115 }); // bigger than it looks
+
+  SCREENS[app.id](ctx, app, state, buttons, links);
+
+  // resize handle: three lines in the bottom-right corner
+  ctx.strokeStyle = 'rgba(235, 238, 255, 0.95)';
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  [24, 46, 68].forEach((size) => {
+    ctx.beginPath();
+    ctx.moveTo(620 - size, 460);
+    ctx.lineTo(620, 460 - size);
+    ctx.stroke();
+  });
+  return buttons;
+}
+
+// The soft glowing border behind a window
+function drawWindowGlow() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 640 + WINDOW_GLOW_PAD * 2;
+  canvas.height = 480 + WINDOW_GLOW_PAD * 2;
+  const ctx = canvas.getContext('2d');
+  roundRect(ctx, WINDOW_GLOW_PAD, WINDOW_GLOW_PAD, 640, 480, 46);
+  ctx.shadowColor = '#9a80ff';
+  ctx.shadowBlur = 34;
+  ctx.strokeStyle = 'rgba(150, 160, 255, 0.9)';
+  ctx.lineWidth = 6;
+  ctx.stroke();
+  ctx.stroke();
+  return canvas;
+}
+
+// A soft round light, tinted later by Three.js
+function drawGlow() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255, 255, 255, 1)');
+  g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  return canvas;
+}
+</script>
+  <script>
+// The dark sky, blue and purple light, stars and floor grid.
+
+function createSky() {
+  const material = new THREE.ShaderMaterial({
+    side: THREE.BackSide, // we are inside the sphere
+    depthWrite: false,
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec3 vDir;
+      void main() {
+        vec3 dir = normalize(vDir);
+        vec3 color = vec3(0.025, 0.028, 0.085);
+        float blue   = max(dot(dir, normalize(vec3(-0.55, 0.20, -1.0))), 0.0);
+        float purple = max(dot(dir, normalize(vec3( 0.55, -0.15, -1.0))), 0.0);
+        color += vec3(0.05, 0.20, 0.55) * pow(blue, 9.0);
+        color += vec3(0.35, 0.08, 0.50) * pow(purple, 9.0);
+        gl_FragColor = vec4(color, 1.0);
+      }`,
+  });
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(80, 32, 16), material);
+  sky.renderOrder = -10;
+  return sky;
+}
+
+function createStars() {
+  const positions = new Float32Array(PERFORMANCE.stars * 3);
+  for (let i = 0; i < PERFORMANCE.stars; i++) {
+    positions[i * 3] = (Math.random() - 0.5) * 60;
+    positions[i * 3 + 1] = (Math.random() - 0.5) * 40;
+    positions[i * 3 + 2] = -8 - Math.random() * 30;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const material = new THREE.PointsMaterial({
+    color: 0xaab6ff, size: 0.09, transparent: true, opacity: 0.7, depthWrite: false,
+  });
+  return new THREE.Points(geometry, material);
+}
+
+function createFloor() {
+  const grid = new THREE.GridHelper(60, 40, 0x6a55d8, 0x2b3a8f);
+  grid.position.y = -5;
+  grid.material.transparent = true;
+  grid.material.opacity = 0.22;
+  grid.material.depthWrite = false;
+  return grid;
+}
+
+function createBackground(scene) {
+  const stars = createStars();
+  scene.add(createSky(), stars, createFloor());
+
+  return {
+    update(time) {
+      stars.rotation.z = Math.sin(time * 0.05) * 0.05;
+    },
+  };
+}
+</script>
+  <script>
+// The eight floating icons, and the app windows that open from them.
+
+function toTexture(canvas) {
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+function createPlane(width, height, texture, order, options = {}) {
+  const material = new THREE.MeshBasicMaterial({
+    map: texture, transparent: true, depthWrite: false, ...options,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), material);
+  mesh.renderOrder = order;
+  return mesh;
+}
+
+function createCard(app, glowTexture) {
+  const { cardWidth: w, cardHeight: h } = LAYOUT;
+  const card = new THREE.Group();
+  card.name = app.id;
+  card.userData.app = app; // used to know what was tapped
+  card.userData.hover = 0;
+  card.userData.angle = 0;
+
+  const glow = createPlane(w * 1.7, h * 1.6, glowTexture, 1, {
+    color: app.colors[1], opacity: 0.35, blending: THREE.AdditiveBlending,
+  });
+  glow.position.z = -0.12;
+
+  const panel = createPlane(w, h, toTexture(drawPanel(app.name)), 2);
+
+  const tile = createPlane(w * 0.66, w * 0.66, toTexture(drawTile(app)), 3);
+  tile.position.set(0, h * 0.11, 0.16); // in front of the glass = depth
+
+  card.add(glow, panel, tile);
+  card.userData.parts = [glow, panel, tile];
+  card.userData.baseOpacity = [0.35, 1, 1];
+  return card;
+}
+
+const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+
+// Screen areas (in pixels): the dock of small icons at the bottom, windows above it
+function dockLayout({ width: W, height: H }) {
+  const columns = W < H ? 4 : 8;
+  const rows = 8 / columns;
+  const gap = 6;
+  const cardW = Math.min((W - 16) / columns - gap, 80, (H * 0.18 * LAYOUT.cardWidth) / LAYOUT.cardHeight);
+  const cardH = (cardW * LAYOUT.cardHeight) / LAYOUT.cardWidth;
+  const margin = H < 500 ? 8 : 56; // short screens put the Full screen button in the corner
+  const top = H - margin - rows * cardH - (rows - 1) * gap;
+  return { columns, gap, cardW, cardH, top, areaTop: 54, areaBottom: top - 8 };
+}
+
+function createHome(scene) {
+  const group = new THREE.Group();
+  const glowTexture = toTexture(drawGlow());
+  const cards = APPS.map((app) => createCard(app, glowTexture));
+  group.add(...cards);
+  scene.add(group);
+
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // Returns the size of the layout so the camera can fit it on screen
+  function arrange(portrait) {
+    const columns = portrait ? 2 : 4;
+    const rows = Math.ceil(cards.length / columns);
+    const { cardWidth: w, cardHeight: h, gap, radius } = LAYOUT;
+    let halfWidth = 0;
+    let depth = 0;
+
+    cards.forEach((card, i) => {
+      const column = i % columns;
+      const row = Math.floor(i / columns);
+      // angle around the viewer: 0 is straight ahead
+      const angle = (column - (columns - 1) / 2) * ((w + gap) / radius);
+      const x = radius * Math.sin(angle);
+      const y = ((rows - 1) / 2 - row) * (h + gap);
+      const z = radius * (1 - Math.cos(angle)); // outer icons come closer
+
+      card.userData.home = new THREE.Vector3(x, y, z);
+      card.userData.angle = -angle; // turn each icon to face you
+
+      halfWidth = Math.max(halfWidth, Math.abs(x) + w / 2);
+      depth = Math.max(depth, z);
+    });
+
+    const halfHeight = (rows * h + (rows - 1) * gap) / 2;
+    return { halfWidth, halfHeight, depth };
+  }
+
+  let hovered = null;
+  const setHover = (card) => { hovered = card; };
+
+  // Which icon is under this ray? (null if none)
+  function pick(raycaster) {
+    const hit = raycaster.intersectObjects(cards.map((card) => card.userData.parts[1]))[0];
+    return hit ? hit.object.parent : null;
+  }
+
+  let view = null;
+  let docked = false;
+  let dock = 0; // 0 = big home screen, 1 = small dock
+
+  const setView = (next) => { view = next; };
+  const setDocked = (value) => { docked = value; };
+
+  function dockPosition(i) {
+    const { columns, gap, cardW, cardH, top } = dockLayout(view);
+    const x = view.width / 2 + ((i % columns) - (columns - 1) / 2) * (cardW + gap);
+    const y = top + cardH / 2 + Math.floor(i / columns) * (cardH + gap);
+    return new THREE.Vector3(
+      (x - view.width / 2) * view.unitsPerPixel,
+      (view.height / 2 - y) * view.unitsPerPixel,
+      view.planeZ,
+    );
+  }
+
+  function update(time) {
+    dock += ((docked ? 1 : 0) - dock) * (calm ? 1 : 0.14);
+    cards.forEach((card, i) => {
+      // icons appear one after another when the page opens
+      const appear = calm ? 1 : easeOut(THREE.MathUtils.clamp((time - i * 0.09) / 0.7, 0, 1));
+      const float = calm ? 0 : Math.sin(time * 1.1 + i * 0.8) * 0.05;
+      const { home, parts, baseOpacity } = card.userData;
+
+      card.position.set(home.x, home.y + float - (1 - appear) * 0.6, home.z);
+      card.userData.hover += ((card === hovered ? 1 : 0) - card.userData.hover) * 0.18;
+
+      card.position.set(home.x, home.y + float - (1 - appear) * 0.6, home.z);
+      let scale = 0.85 + appear * 0.15;
+      if (view) { // glide between the home screen and the dock
+        card.position.lerp(dockPosition(i), dock);
+        const small = (dockLayout(view).cardW * view.unitsPerPixel) / LAYOUT.cardWidth;
+        scale = THREE.MathUtils.lerp(scale, small, dock);
+      }
+      card.rotation.y = card.userData.angle * (1 - dock);
+      card.scale.setScalar(scale * (1 + card.userData.hover * 0.08));
+      parts.forEach((part, p) => { part.material.opacity = baseOpacity[p] * appear; });
+    });
+  }
+
+  return { group, cards, arrange, update, pick, setHover, setView, setDocked };
+}
+
+// ---------- Window manager ----------
+function createWindows(scene, onLimit) {
+  const unit = new THREE.PlaneGeometry(1, 1); // shared by every window
+  const glowTexture = toTexture(drawWindowGlow());
+  const stack = [];   // back ... front
+  const closing = [];
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const settings = { glow: true };
+  let view = null;    // screen and camera measurements
+
+  const find = (id) => stack.find((win) => win.app.id === id);
+
+  // Starting window size in screen pixels: always 4:3
+  function baseSize() {
+    const { width: W, height: H } = view;
+    const { areaTop, areaBottom } = dockLayout(view);
+    const area = areaBottom - areaTop;
+    const h = W < H
+      ? Math.min(W * 0.6 * 0.75, area * 0.32)
+      : Math.min(area * (area < 350 ? 0.75 : 0.49), W * 0.46 * 0.75);
+    return { w: h / 0.75, h };
+  }
+
+  // Smallest and biggest allowed zoom for this screen
+  function zoomLimits() {
+    const { w, h } = baseSize();
+    const { areaTop, areaBottom } = dockLayout(view);
+    const max = Math.min((view.width - 8) / w, (areaBottom - areaTop) / h);
+    const min = Math.min(max, 1, Math.max(0.65, 150 / h)); // keep buttons touchable
+    return { min, max };
+  }
+
+  function pixelSize(zoom = 1) {
+    const { w, h } = baseSize();
+    return { w: w * zoom, h: h * zoom };
+  }
+
+  // Keeps a window on screen, between the top bar and the dock
+  function clampPosition(x, y, zoom = 1) {
+    const { w, h } = pixelSize(zoom);
+    const { areaTop, areaBottom } = dockLayout(view);
+    return {
+      x: THREE.MathUtils.clamp(x, w / 2 + 4, view.width - w / 2 - 4),
+      y: THREE.MathUtils.clamp(y, areaTop + h / 2, areaBottom - h / 2),
+    };
+  }
+
+  // The four starting places
+  function slotPosition(slot) {
+    const { width: W, height: H } = view;
+    const { w, h } = pixelSize();
+    const { areaTop, areaBottom } = dockLayout(view);
+    const top = areaTop + h / 2;
+    const bottom = areaBottom - h / 2;
+    const side = slot % 2 === 0 ? -1 : 1;
+    if (W < H) { // upright: a zig-zag from top to bottom
+      return clampPosition(W / 2 + side * (W - w) * 0.4, top + ((bottom - top) * slot) / 3);
+    }
+    return clampPosition(W / 2 + side * w * 0.55, slot < 2 ? top : bottom); // 2 x 2
+  }
+
+  function redraw(win) {
+    win.state.glow = settings.glow;
+    win.buttons = drawWindow(win.canvas, win.app, win.state, LINKS[win.app.id] || []);
+    win.texture.needsUpdate = true;
+  }
+
+  function focus(win) {
+    stack.splice(stack.indexOf(win), 1);
+    stack.push(win);
+  }
+
+  function open(app, from) {
+    const existing = find(app.id);
+    if (existing) { focus(existing); return existing; } // one window per app
+    if (stack.length >= WINDOWS.max) { onLimit(WINDOWS.limitMessage); return null; }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = WINDOW_SIZE.width;
+    canvas.height = WINDOW_SIZE.height;
+    const texture = toTexture(canvas);
+    const options = { transparent: true, depthWrite: false, depthTest: false };
+    const face = new THREE.Mesh(unit, new THREE.MeshBasicMaterial({ map: texture, ...options }));
+    const glow = new THREE.Mesh(unit, new THREE.MeshBasicMaterial({
+      map: glowTexture, blending: THREE.AdditiveBlending, ...options,
+    }));
+    const group = new THREE.Group();
+    group.add(glow, face);
+    scene.add(group);
+
+    let slot = 0;
+    while (stack.some((win) => win.slot === slot)) slot++;
+    const position = slotPosition(slot);
+    const win = {
+      app, slot, canvas, texture, face, glow, group,
+      state: {}, buttons: [], from: from.clone(), progress: 0,
+      zoom: 1, shown: null, // shown = what is on screen now; it glides to the target
+      u: position.x / view.width, v: position.y / view.height, moved: false, dragger: null,
+    };
+    redraw(win);
+    stack.push(win);
+    return win;
+  }
+
+  function close(win) {
+    const index = stack.indexOf(win);
+    if (index < 0) return;
+    stack.splice(index, 1); // frees the place immediately
+    closing.push(win);
+  }
+
+  function destroy(win) {
+    scene.remove(win.group);
+    win.texture.dispose(); // free graphics memory
+    win.face.material.dispose();
+    win.glow.material.dispose();
+  }
+
+  // Called on startup and whenever the screen changes
+  function setView(next) {
+    view = next;
+    stack.forEach((win) => {
+      const limits = zoomLimits();
+      win.zoom = THREE.MathUtils.clamp(win.zoom, limits.min, limits.max);
+      win.shown = null; // jump straight to the new layout
+      const p = win.moved
+        ? clampPosition(win.u * view.width, win.v * view.height, win.zoom)
+        : slotPosition(win.slot);
+      win.u = p.x / view.width;
+      win.v = p.y / view.height;
+    });
+  }
+
+  // What did the finger land on? x and y are positions on the window's 640x480 picture.
+  function partAt(win, x, y) {
+    const { width: W, height: H } = WINDOW_SIZE;
+    // touch areas are at least 44 screen pixels, even on small windows
+    const finger = (44 * H) / pixelSize(win.zoom).h;
+    const inside = (b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+    const resize = { button: null, zone: 'resize' };
+
+    if (x > W - 84 && y > H - 84) return resize; // the visible handle
+    const button = win.buttons.find(inside);
+    if (button) return { button, zone: 'button' };
+    if (y <= Math.max(115, finger)) return { button: null, zone: 'title' };
+    if (x > W - finger && y > H - finger) return resize;
+    return { button: null, zone: 'body' };
+  }
+
+  // Which window is under this ray? Front windows are checked first.
+  function pick(raycaster) {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const hit = raycaster.intersectObject(stack[i].face)[0];
+      if (!hit) continue;
+      const x = hit.uv.x * WINDOW_SIZE.width;
+      const y = (1 - hit.uv.y) * WINDOW_SIZE.height;
+      return { win: stack[i], ...partAt(stack[i], x, y) };
+    }
+    return null;
+  }
+
+  // Where a window is and how big it is, in screen pixels
+  function rect(win) {
+    const { w, h } = pixelSize(win.zoom);
+    return { x: win.u * view.width, y: win.v * view.height, w, h };
+  }
+
+  // Resize from the bottom-right corner; the top-left corner stays where it was
+  function resizeTo(win, start, dx, dy) {
+    const base = baseSize();
+    const left = start.x - start.w / 2;
+    const top = start.y - start.h / 2;
+    const limits = zoomLimits();
+    const room = Math.min(
+      (view.width - 4 - left) / base.w,
+      (dockLayout(view).areaBottom - top) / base.h,
+    );
+    const wanted = (start.h + ((dx * 4 + dy * 3) * 3) / 25) / base.h; // follow the 4:3 diagonal
+    win.zoom = THREE.MathUtils.clamp(wanted, limits.min, Math.max(limits.min, Math.min(limits.max, room)));
+    const { w, h } = pixelSize(win.zoom);
+    const p = clampPosition(left + w / 2, top + h / 2, win.zoom);
+    win.u = p.x / view.width;
+    win.v = p.y / view.height;
+    win.moved = true;
+  }
+
+  // Move one window to a screen position
+  function moveTo(win, x, y) {
+    const p = clampPosition(x, y, win.zoom);
+    win.u = p.x / view.width;
+    win.v = p.y / view.height;
+    win.moved = true;
+  }
+
+  function press(win, b) {
+    const state = win.state;
+    if (b.id === 'close') return close(win);
+    if (b.id === 'link') return window.open(b.url, '_blank', 'noopener');
+    if (b.id === 'closeAll') return [...stack].forEach(close);
+    if (b.id === 'glow') settings.glow = !settings.glow;
+    if (b.id === 'photo') state.photo = b.value;
+    if (b.id === 'back') delete state.photo;
+    if (b.id === 'like') state.liked = !state.liked;
+    if (b.id === 'play') state.playing = !state.playing;
+    if (b.id === 'score') state.score = (state.score || 0) + 1;
+    redraw(win);
+  }
+
+  function place(win, order, isFront, seconds) {
+    const t = calm ? 1 : easeOut(win.progress);
+    const goal = rect(win);
+    // smooth movement: close part of the remaining distance on every frame
+    const k = calm || !win.shown ? 1 : 1 - Math.exp(-seconds * 20);
+    win.shown ??= { ...goal };
+    for (const key of ['x', 'y', 'w', 'h']) win.shown[key] += (goal[key] - win.shown[key]) * k;
+    const { x, y, w, h } = win.shown;
+    const perPixel = view.unitsPerPixel;
+    const target = new THREE.Vector3(
+      (x - view.width / 2) * perPixel,
+      (view.height / 2 - y) * perPixel,
+      view.planeZ,
+    );
+    win.group.position.lerpVectors(win.from, target, t);
+    const scale = (0.3 + 0.7 * t) * perPixel;
+    win.face.scale.set(w * scale, h * scale, 1);
+    win.glow.scale.set(
+      w * scale * (1 + (WINDOW_GLOW_PAD * 2) / WINDOW_SIZE.width),
+      h * scale * (1 + (WINDOW_GLOW_PAD * 2) / WINDOW_SIZE.height), 1,
+    );
+    win.glow.renderOrder = 100 + order * 2;
+    win.face.renderOrder = 101 + order * 2;
+    win.face.material.opacity = t;
+    win.glow.material.opacity = settings.glow ? t * (isFront ? 1 : 0.35) : 0;
+    win.group.updateMatrixWorld();
+  }
+
+  function update(seconds) {
+    stack.forEach((win, i) => {
+      win.progress = Math.min(1, win.progress + seconds / WINDOWS.openSeconds);
+      place(win, i, i === stack.length - 1, seconds);
+    });
+    for (let i = closing.length - 1; i >= 0; i--) {
+      const win = closing[i];
+      win.progress -= seconds / WINDOWS.closeSeconds;
+      if (win.progress <= 0) {
+        destroy(win);
+        closing.splice(i, 1);
+      } else {
+        place(win, stack.length + i, false, seconds);
+      }
+    }
+  }
+
+  return {
+    open, close, focus, pick, press, moveTo, resizeTo, rect, setView, update,
+    get count() { return stack.length; },
+  };
+}
+</script>
+  <script>
+// Hand tracking: camera -> MediaPipe -> an on-screen pointer -> the same
+// down / move / up actions that touch uses.
+
+const HAND_ERRORS = {
+  NotAllowedError: 'Camera permission was denied. Tap the icon left of the address bar, open Permissions, allow Camera, then try again.',
+  NotFoundError: 'No camera was found.',
+  NotReadableError: 'The camera is busy. Close other camera apps and try again.',
+  OverconstrainedError: 'That camera is not available. Try the other camera.',
+};
+
+// Gives up with a clear message if a download hangs
+function withTimeout(promise, ms, what) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} took too long.`)), ms)),
+  ]);
+}
+
+async function createLandmarker() {
+  let lib;
+  try {
+    lib = await withTimeout(import(HAND.library), 30000, 'Downloading hand tracking');
+  } catch {
+    throw new Error('Could not download hand tracking. Check your internet connection and try again.');
+  }
+  const { FilesetResolver, HandLandmarker } = lib.FilesetResolver ? lib : lib.default;
+  const files = await withTimeout(FilesetResolver.forVisionTasks(HAND.wasm), 30000, 'Downloading hand tracking');
+  const create = (delegate) => withTimeout(HandLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: HAND.model, delegate },
+    runningMode: 'VIDEO',
+    numHands: 1,
+  }), 60000, 'Loading the hand model');
+  try {
+    return await create('GPU'); // faster
+  } catch {
+    try {
+      return await create('CPU'); // works on more devices
+    } catch {
+      throw new Error('Could not load the hand model. Check your internet connection and try again.');
+    }
+  }
+}
+
+function setupHandTracking(input) {
+  const $ = (id) => document.getElementById(id);
+  const toggle = $('track');
+  const panel = $('cameraPanel');
+  const video = $('video');
+  const overlay = $('overlay');
+  const status = $('trackStatus');
+  const flip = $('flip');
+  const cursor = $('cursor');
+  const dialog = $('permission');
+
+  let facing = 'user'; // front camera: you can see the screen while using your hand
+  let stream = null;
+  let landmarker = null;
+  let loading = null;
+  let session = 0;     // changes on every start/stop, so old work is ignored
+  let running = false;
+  let frame = 0;
+
+  // hand state
+  let point = null;    // smoothed pointer position
+  let history = [];    // recent positions, to aim where you were before pinching
+  let pinch = null;    // set while pinching
+  let armed = false;   // fingers must be open once before a pinch counts
+  let closedFrames = 0;
+  let readyAt = 0;     // cooldown
+  let lastSeen = 0;
+  let lastDetect = 0;
+  let lastVideoTime = -1;
+
+  const say = (text) => { status.textContent = text; };
+
+  function releaseHand() {
+    input.cancel('hand');
+    point = null;
+    pinch = null;
+    history = [];
+    armed = false;
+    closedFrames = 0;
+    cursor.hidden = true;
+    overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
+  }
+
+  // Turns the camera off completely
+  function stop(message) {
+    session++;
+    running = false;
+    cancelAnimationFrame(frame);
+    stream?.getTracks().forEach((track) => track.stop());
+    stream = null;
+    video.srcObject = null;
+    releaseHand();
+    toggle.textContent = 'Start Tracking';
+    panel.classList.add('off');
+    panel.hidden = !message;
+    say(message || '');
+  }
+
+  async function start() {
+    stop();
+    const mine = session;
+    panel.hidden = false;
+    toggle.textContent = 'Stop Tracking';
+
+    try {
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        throw new Error('The camera is blocked for this way of opening the page. Open it from an https address (see README).');
+      }
+      say('Waiting for camera permission…');
+      const newStream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
+      });
+      if (mine !== session) { newStream.getTracks().forEach((t) => t.stop()); return; }
+      stream = newStream;
+      stream.getVideoTracks()[0].addEventListener('ended', () => {
+        if (mine === session) stop('The camera stopped. Press Start Tracking again.');
+      });
+      video.srcObject = stream;
+      await video.play();
+      if (mine !== session) return;
+      panel.classList.remove('off');
+      panel.classList.toggle('mirror', facing === 'user');
+
+      say('Loading hand tracking… (first time can be slow)');
+      loading ??= createLandmarker().catch((error) => { loading = null; throw error; });
+      landmarker = await loading;
+      if (mine !== session) return;
+
+      running = true;
+      lastVideoTime = -1;
+      say('Show your hand');
+      frame = requestAnimationFrame(loop);
+    } catch (error) {
+      if (mine !== session) return;
+      console.error(error);
+      stop(HAND_ERRORS[error.name] || error.message);
+    }
+  }
+
+  function drawPreview(marks) {
+    const ctx = overlay.getContext('2d');
+    overlay.width = video.videoWidth;
+    overlay.height = video.videoHeight;
+    ctx.fillStyle = '#7dfcff';
+    [4, 8].forEach((i) => {
+      ctx.beginPath();
+      ctx.arc(marks[i].x * overlay.width, marks[i].y * overlay.height, overlay.width / 40, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  function handle(marks, now) {
+    const clamp = (v, max) => Math.max(0, Math.min(max, v));
+    const tip = marks[8]; // index fingertip
+    const x = facing === 'user' ? 1 - tip.x : tip.x; // front camera acts like a mirror
+    const zone = HAND.zone; // only the middle of the picture is needed to reach every corner
+    const target = {
+      x: clamp(((x - zone.left) / zone.width) * window.innerWidth, window.innerWidth - 1),
+      y: clamp(((tip.y - zone.top) / zone.height) * window.innerHeight, window.innerHeight - 1),
+    };
+
+    // smoothing: steady when your hand is still, quick when it moves far
+    if (!point) point = { ...target };
+    const distance = Math.hypot(target.x - point.x, target.y - point.y);
+    const k = Math.max(0.15, Math.min(0.8, distance / 150));
+    point.x += (target.x - point.x) * k;
+    point.y += (target.y - point.y) * k;
+
+    // pinch size compared with hand size, so it works near or far from the camera
+    const length = (a, b) => Math.hypot(
+      (marks[a].x - marks[b].x) * video.videoWidth,
+      (marks[a].y - marks[b].y) * video.videoHeight,
+    );
+    const ratio = length(4, 8) / (length(0, 9) || 1);
+    let shown = point;
+
+    if (!pinch) {
+      history.push({ t: now, x: point.x, y: point.y });
+      while (history.length > 1 && now - history[1].t > 150) history.shift();
+      if (ratio > HAND.pinchOff) armed = true;
+      closedFrames = ratio < HAND.pinchOn ? closedFrames + 1 : 0;
+
+      if (armed && closedFrames >= 2 && now >= readyAt) {
+        const aim = history[0]; // fingers move while closing, so use the earlier position
+        pinch = { aim: { x: aim.x, y: aim.y }, from: { ...point }, at: { x: aim.x, y: aim.y } };
+        input.down('hand', aim.x, aim.y, HAND.tapDistance);
+        shown = pinch.at;
+      } else {
+        input.move('hand', point.x, point.y); // highlights the icon under the pointer
+      }
+    } else {
+      pinch.at = {
+        x: clamp(pinch.aim.x + point.x - pinch.from.x, window.innerWidth - 1),
+        y: clamp(pinch.aim.y + point.y - pinch.from.y, window.innerHeight - 1),
+      };
+      shown = pinch.at;
+      if (ratio > HAND.pinchOff) {
+        input.up('hand', pinch.at.x, pinch.at.y);
+        pinch = null;
+        closedFrames = 0;
+        history = [];
+        readyAt = now + HAND.cooldownMs;
+      } else {
+        input.move('hand', pinch.at.x, pinch.at.y);
+      }
+    }
+
+    cursor.hidden = false;
+    cursor.classList.toggle('pinching', Boolean(pinch));
+    cursor.style.transform = `translate(${shown.x}px, ${shown.y}px)`;
+    say(pinch ? 'Pinching' : 'Hand found');
+  }
+
+  function loop(now) {
+    if (!running) return;
+    frame = requestAnimationFrame(loop);
+    // at most about 30 checks a second, and only on a new camera picture
+    if (now - lastDetect < 30 || video.readyState < 2 || video.currentTime === lastVideoTime) return;
+    lastDetect = now;
+    lastVideoTime = video.currentTime;
+
+    let result;
+    try {
+      result = landmarker.detectForVideo(video, now);
+    } catch (error) {
+      console.error(error);
+      landmarker = null;
+      loading = null;
+      stop('Hand tracking stopped because of an error. Press Start Tracking to retry.');
+      return;
+    }
+
+    const marks = result.landmarks?.[0];
+    if (marks) {
+      lastSeen = now;
+      drawPreview(marks);
+      handle(marks, now);
+    } else if (now - lastSeen > 300) { // short gaps are ignored
+      releaseHand();
+      say('Show your hand');
+    }
+  }
+
+  toggle.addEventListener('click', () => {
+    if (toggle.textContent === 'Stop Tracking') stop();
+    else dialog.hidden = false;
+  });
+  $('allow').addEventListener('click', () => { dialog.hidden = true; start(); });
+  $('deny').addEventListener('click', () => { dialog.hidden = true; });
+  flip.addEventListener('click', () => {
+    facing = facing === 'user' ? 'environment' : 'user';
+    start();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && stream) stop('Tracking stopped while you were away. Press Start Tracking.');
+  });
+  toggle.disabled = false;
+}
+</script>
+  <script>
+// The starting point: creates the 3D world and runs the animation.
+
+const message = document.getElementById('message');
+
+function fail(text) {
+  message.textContent = text;
+  message.hidden = false;
+}
+
+function startClock() {
+  const clock = document.getElementById('clock');
+  const tick = () => {
+    clock.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  };
+  tick();
+  setInterval(tick, 10000);
+}
+
+function setupFullscreen() {
+  const button = document.getElementById('fullscreen');
+  if (!document.documentElement.requestFullscreen) {
+    button.hidden = true;
+    return;
+  }
+  button.addEventListener('click', async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      button.textContent = 'Full screen not available';
+    }
+  });
+  document.addEventListener('fullscreenchange', () => {
+    button.textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
+  });
+}
+
+let toastTimer;
+function showToast(text) {
+  const toast = document.getElementById('toast');
+  toast.textContent = text;
+  toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('show'), 2800);
+}
+
+// Turns touches and clicks into actions. It only needs an id and a screen
+// position, so hand tracking can call the same four functions later.
+function createInput(THREE, camera, home, windows) {
+  const raycaster = new THREE.Raycaster();
+  const pointers = new Map(); // one entry per finger, so two windows can move at once
+  const TAP_DISTANCE = 12;    // pixels a finger may wobble and still count as a tap
+
+  function aim(x, y) {
+    camera.updateMatrixWorld();
+    raycaster.setFromCamera(
+      new THREE.Vector2((x / window.innerWidth) * 2 - 1, 1 - (y / window.innerHeight) * 2),
+      camera,
+    );
+  }
+
+  function down(id, x, y, tapDistance = TAP_DISTANCE) {
+    aim(x, y);
+    const hit = windows.pick(raycaster); // windows are in front of icons
+    const pointer = { x, y, tapDistance, dragged: false, win: null, button: null, card: null };
+    if (hit) {
+      windows.focus(hit.win);
+      pointer.win = hit.win;
+      pointer.button = hit.button;
+      // only the title bar moves a window, and only the corner handle resizes it
+      if ((hit.zone === 'title' || hit.zone === 'resize') && hit.win.dragger === null) {
+        hit.win.dragger = id; // one finger at a time per window
+        pointer.zone = hit.zone;
+        pointer.start = windows.rect(hit.win);
+      }
+    } else {
+      pointer.card = home.pick(raycaster);
+      home.setHover(pointer.card);
+    }
+    pointers.set(id, pointer);
+  }
+
+  function move(id, x, y) {
+    const pointer = pointers.get(id);
+    if (!pointer) { // mouse moving without a button held: highlight icons
+      aim(x, y);
+      home.setHover(windows.pick(raycaster) ? null : home.pick(raycaster));
+      return;
+    }
+    if (Math.hypot(x - pointer.x, y - pointer.y) > pointer.tapDistance) pointer.dragged = true;
+    if (pointer.dragged && pointer.win && pointer.win.dragger === id) {
+      const dx = x - pointer.x;
+      const dy = y - pointer.y;
+      if (pointer.zone === 'resize') windows.resizeTo(pointer.win, pointer.start, dx, dy);
+      else windows.moveTo(pointer.win, pointer.start.x + dx, pointer.start.y + dy);
+    }
+  }
+
+  function cancel(id) {
+    const pointer = pointers.get(id);
+    if (pointer?.win?.dragger === id) pointer.win.dragger = null;
+    pointers.delete(id);
+    home.setHover(null);
+  }
+
+  function up(id, x, y) {
+    const pointer = pointers.get(id);
+    if (!pointer) return;
+    cancel(id);
+    if (pointer.dragged) return; // it was a drag, not a tap
+    aim(x, y);
+    const hit = windows.pick(raycaster);
+    if (pointer.win) {
+      // fire only if the finger lifts on the same button it pressed
+      if (pointer.button && hit?.win === pointer.win && hit.button?.id === pointer.button.id) {
+        // Chrome only opens websites after a real touch, not after a pinch
+        if (id === 'hand' && pointer.button.id === 'link') showToast('Tap this button with your finger to open the website.');
+        else windows.press(pointer.win, pointer.button);
+      }
+    } else if (pointer.card && !hit && home.pick(raycaster) === pointer.card) {
+      windows.open(pointer.card.userData.app, pointer.card.position);
+    }
+  }
+
+  return { down, move, up, cancel };
+}
+
+function connectPointers(canvas, input) {
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    input.down(e.pointerId, e.clientX, e.clientY);
+  });
+  canvas.addEventListener('pointermove', (e) => input.move(e.pointerId, e.clientX, e.clientY));
+  canvas.addEventListener('pointerup', (e) => input.up(e.pointerId, e.clientX, e.clientY));
+  canvas.addEventListener('pointercancel', (e) => input.cancel(e.pointerId));
+  canvas.addEventListener('lostpointercapture', (e) => input.cancel(e.pointerId));
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault()); // no long-press menu
+}
+
+function start() {
+  const canvas = document.getElementById('scene');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, PERFORMANCE.maxPixelRatio));
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
+  const background = createBackground(scene);
+  const home = createHome(scene);
+  const windows = createWindows(scene, showToast);
+  const input = createInput(THREE, camera, home, windows);
+  connectPointers(canvas, input);
+  setupHandTracking(input);
+  let distance = 10;
+
+  // Re-fit everything whenever the screen size or rotation changes
+  function resize() {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    renderer.setSize(width, height, false);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+
+    const size = home.arrange(width < height);
+    const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const usable = Math.max(0.6, (height - 120) / height); // room for top and bottom bars
+    distance = size.depth + Math.max(
+      size.halfHeight / (tan * usable),
+      size.halfWidth / (tan * camera.aspect * 0.92),
+    );
+
+    // Windows float on a flat layer between the icons and you
+    const planeZ = Math.min(size.depth + 0.8, distance - 2);
+    const view = { width, height, planeZ, unitsPerPixel: (2 * tan * (distance - planeZ)) / height };
+    home.setView(view);
+    windows.setView(view);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const showFps = location.hash === '#fps';
+  const fpsLabel = document.getElementById('fps');
+  fpsLabel.hidden = !showFps;
+  let frames = 0;
+  let lastFpsTime = performance.now();
+  const startTime = performance.now();
+
+  let sway = 1;
+  let previous = startTime;
+
+  renderer.setAnimationLoop(() => {
+    const now = performance.now();
+    const seconds = Math.min((now - previous) / 1000, 0.05);
+    previous = now;
+    const time = (now - startTime) / 1000;
+
+    background.update(time);
+    home.setDocked(windows.count > 0);
+    home.update(time);
+
+    // very gentle camera sway; it settles while windows are open so they stay steady
+    sway += ((windows.count ? 0 : 1) - sway) * Math.min(1, seconds * 6);
+    camera.position.set(
+      Math.sin(time * 0.3) * 0.25 * sway, Math.sin(time * 0.23) * 0.12 * sway, distance,
+    );
+    camera.lookAt(0, 0, 0);
+    windows.update(seconds);
+    renderer.render(scene, camera);
+
+    frames++;
+    if (showFps && now - lastFpsTime >= 1000) {
+      fpsLabel.textContent = `${Math.round((frames * 1000) / (now - lastFpsTime))} FPS`;
+      frames = 0;
+      lastFpsTime = now;
+    }
+  });
+
+  message.hidden = true;
+}
+
+startClock();
+setupFullscreen();
+try {
+  if (!window.THREE) throw new Error('Three.js did not download. Check your internet connection.');
+  start();
+} catch (error) {
+  console.error(error);
+  fail(`Could not start: ${error.message}`);
+}
+</script>
+</body>
+</html>
